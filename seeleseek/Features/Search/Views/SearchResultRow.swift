@@ -59,18 +59,6 @@ struct SearchResultRow: View {
         peerStatus = appState.socialState.peerStatus(for: result.username)
     }
 
-    /// Country flag for the peer. Captured at row appear rather than read
-    /// in body — `UserInfoCache.countries` mutates on every GeoIP resolution
-    /// and reading it live would invalidate every visible search row on
-    /// every unrelated peer's country arriving. Accepts minor staleness if
-    /// this user's country resolves after the row is on screen.
-    @State private var countryFlag: String?
-
-    private func refreshCountryFlag() {
-        let f = appState.networkClient.userInfoCache.flag(for: result.username)
-        countryFlag = f.isEmpty ? nil : f
-    }
-
     var body: some View {
         StandardListRow(onHoverChanged: { isHovered = $0 }) {
             HStack(alignment: .top, spacing: SeeleSpacing.sm) {
@@ -126,14 +114,8 @@ struct SearchResultRow: View {
             Button("Copy filename", action: copyFilename)
             Button("Copy full path", action: copyPath)
         }
-        .onAppear {
-            refreshCountryFlag()
-            refreshPeerStatus()
-        }
-        .onChange(of: result.username) { _, _ in
-            refreshCountryFlag()
-            refreshPeerStatus()
-        }
+        .onAppear { refreshPeerStatus() }
+        .onChange(of: result.username) { _, _ in refreshPeerStatus() }
     }
 
     // MARK: - Selection checkbox
@@ -219,7 +201,7 @@ struct SearchResultRow: View {
     private var contextLine: some View {
         HStack(spacing: 0) {
             peerCell
-                .frame(width: SearchResultRowLayout.peerCellWidth, alignment: .leading)
+                .frame(width: RowLayout.peerCellWidth, alignment: .leading)
 
             if !result.folderPath.isEmpty {
                 folderCell
@@ -236,9 +218,8 @@ struct SearchResultRow: View {
             PeerUsernameLabel(
                 iconName: "arrow.up",
                 username: result.username,
-                width: SearchResultRowLayout.peerUsernameWidth,
-                peerStatus: peerStatus,
-                countryFlag: countryFlag
+                width: RowLayout.peerUsernameWidth,
+                peerStatus: peerStatus
             )
 
             Text(peerSpeedText)
@@ -252,29 +233,10 @@ struct SearchResultRow: View {
     }
 
     private var folderCell: some View {
-        HStack(spacing: SeeleSpacing.xs) {
-            Image(systemName: "folder")
-                .font(.system(size: SeeleSpacing.iconSizeXS))
-                .foregroundStyle(SeeleColors.textTertiary)
-                .accessibilityHidden(true)
-
-            Text(compactFolderPath)
-                .font(SeeleTypography.monoSmall)
-                .foregroundStyle(SeeleColors.textTertiary)
-                .lineLimit(1)
-                .truncationMode(.middle)
-                .help(result.folderPath.replacingOccurrences(of: "\\", with: "/"))
-        }
-    }
-
-    /// Keeps up to the last three path components; earlier components collapse to `…`.
-    private var compactFolderPath: String {
-        let parts = result.folderPath.split(separator: "\\").map(String.init)
-        guard !parts.isEmpty else { return "" }
-        if parts.count <= 3 {
-            return parts.joined(separator: "/")
-        }
-        return "…/" + parts.suffix(3).joined(separator: "/")
+        FolderPathLabel(
+            FolderPathLabel.compact(result.folderPath),
+            help: result.folderPath.replacingOccurrences(of: "\\", with: "/")
+        )
     }
 
     // MARK: - Metadata column (right)
@@ -412,37 +374,47 @@ struct SearchResultRow: View {
     }
 
     private var secondaryActions: some View {
+        let folderRequestState = appState.folderRequestState(for: result)
         // Hit-testing stays on even at opacity 0 so Tab focus (and, via
         // `accessibilityAction` below, VoiceOver rotor) can reach these
         // actions. The invisible focus ring is an accepted tradeoff.
-        HStack(spacing: SeeleSpacing.xxs) {
-            RowIconButton(
-                systemName: "folder.badge.questionmark",
-                help: "Browse this folder",
-                action: browseFolder
-            )
+        return HStack(spacing: SeeleSpacing.xxs) {
+            folderSlot(folderRequestState)
             RowIconButton(
                 systemName: "person.crop.circle",
                 help: "Browse \(result.username)'s files",
                 action: browseUser
             )
         }
-        .opacity(isHovered ? 1 : 0)
+        .opacity(isHovered || folderRequestState != nil ? 1 : 0)
         .frame(width: secondaryActionsWidth, alignment: .trailing)
     }
 
-    private var primaryAction: some View {
-        Button(action: download) {
-            Image(systemName: actionIcon)
-                .font(.system(size: SeeleSpacing.iconSizeMedium, weight: .semibold))
-                .foregroundStyle(actionColor)
-                .frame(width: SeeleSpacing.iconSizeXL, height: SeeleSpacing.iconSizeXL)
-                .contentShape(Rectangle())
+    /// Deliberately not on the download button: a request can run for a
+    /// minute, and that button must stay usable for single files.
+    @ViewBuilder
+    private func folderSlot(_ state: AppState.FolderRequestState?) -> some View {
+        if let state {
+            FolderRequestIndicator(state: state, username: result.username)
+        } else {
+            RowIconButton(
+                systemName: "folder.badge.questionmark",
+                help: "Browse this folder",
+                action: browseFolder
+            )
         }
-        .buttonStyle(.plain)
+    }
+
+    private var primaryAction: some View {
+        RowIconButton(
+            systemName: actionIcon,
+            help: actionHelp,
+            tint: actionColor,
+            weight: .semibold,
+            isProminent: true,
+            action: download
+        )
         .disabled(isQueued || isIgnored)
-        .help(actionHelp)
-        .accessibilityLabel(actionHelp)
     }
 
     private var actionIcon: String {
@@ -521,6 +493,17 @@ struct SearchResultRow: View {
         }
         if downloadStatus != nil {
             parts.append(actionHelp)
+        }
+        // The row is a combined element with an explicit label, which
+        // overrides FolderRequestIndicator's own label — so the request
+        // state has to be surfaced here or VoiceOver never hears it.
+        switch appState.folderRequestState(for: result) {
+        case .fetching:
+            parts.append("getting folder contents")
+        case .failed(let reason):
+            parts.append("folder download failed, \(reason)")
+        case nil:
+            break
         }
         return parts.joined(separator: ", ")
     }
@@ -613,34 +596,19 @@ struct SearchResultRow: View {
     }
 
     private func copyFilename() {
-        #if os(macOS)
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(result.displayFilename, forType: .string)
-        #endif
+        result.displayFilename.copyToPasteboard()
     }
 
     private func copyPath() {
-        #if os(macOS)
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(result.filename, forType: .string)
-        #endif
+        result.filename.copyToPasteboard()
     }
 }
 
 // MARK: - Layout anchors
-//
-// Fixed widths so the same field lands at the same X coordinate on every
-// row. Kept as tight as possible — extra width shows up as dead space.
 
+/// Search-only columns. Peer anchors live in `RowLayout`, shared with the
+/// transfer and history rows.
 enum SearchResultRowLayout {
-    /// Fixed sub-cell width for the username so the peer *speed* lands at
-    /// the same X on every row. Anything longer truncates from the tail.
-    static let peerUsernameWidth: CGFloat = 96
-
-    /// Outer peer-cell width (username sub-cell + speed + slack). Fixed so
-    /// the folder icon lands at the same X on every row.
-    static let peerCellWidth: CGFloat = 168
-
     /// Chip slot width — tuned for the longest tier label (`LOSSLESS`).
     static let qualityChipSlotWidth: CGFloat = 62
 }
@@ -761,5 +729,55 @@ enum QualityScale {
     .frame(width: 900, height: 560)
     .background(SeeleColors.background)
     .previewAppState()
+}
+
+#Preview("Folder request states") {
+    let idle = SearchResult(
+        username: "musiclover42",
+        filename: "Music\\FLAC\\Underscores\\01 - Hollywood Forever.flac",
+        size: 45_000_000, bitrate: 1411, duration: 413,
+        freeSlots: true, uploadSpeed: 1_500_000
+    )
+    let fetching = SearchResult(
+        username: "vinylcollector",
+        filename: "Music\\MP3\\Underscores\\02 - Hollywood Forever.mp3",
+        size: 8_500_000, bitrate: 320, duration: 413,
+        freeSlots: true, uploadSpeed: 300_000
+    )
+    let failed = SearchResult(
+        username: "jazzfan",
+        filename: "Audio\\Live\\Underscores\\03 - Hollywood Forever.mp3",
+        size: 4_200_000, bitrate: 128, duration: 413,
+        freeSlots: true, uploadSpeed: 80_000
+    )
+
+    let state = PreviewData.connectedAppState
+    state.previewSeedFolderRequest(.fetching, for: fetching)
+    state.previewSeedFolderRequest(
+        .failed("Could not reach jazzfan after 32 seconds"),
+        for: failed
+    )
+
+    return VStack(alignment: .leading, spacing: SeeleSpacing.md) {
+        previewStateLabel("Idle — folder button appears on hover")
+        SearchResultRow(result: idle)
+
+        previewStateLabel("Fetching — spinner in the folder slot")
+        SearchResultRow(result: fetching)
+
+        previewStateLabel("Failed — reason on hover, clears after 30 s")
+        SearchResultRow(result: failed)
+    }
+    .padding(SeeleSpacing.lg)
+    .frame(width: 900)
+    .background(SeeleColors.background)
+    .previewAppState(state)
+}
+
+@ViewBuilder
+private func previewStateLabel(_ text: String) -> some View {
+    Text(text)
+        .font(SeeleTypography.caption)
+        .foregroundStyle(SeeleColors.textTertiary)
 }
 #endif

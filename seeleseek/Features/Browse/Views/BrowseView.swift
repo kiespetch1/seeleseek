@@ -6,6 +6,7 @@ private let logger = Logger(subsystem: "com.seeleseek", category: "BrowseView")
 
 struct BrowseView: View {
     @Environment(\.appState) private var appState
+    @FocusState private var isTabStripFocused: Bool
 
     private var browseState: BrowseState {
         appState.browseState
@@ -15,88 +16,100 @@ struct BrowseView: View {
         @Bindable var browseBinding = appState.browseState
 
         VStack(spacing: 0) {
+            browseBarView(currentUserBinding: $browseBinding.currentUser)
+
+            Divider().background(SeeleColors.surfaceSecondary)
+
             if !browseState.browses.isEmpty {
                 browseTabBar
             }
 
-            browseBarView(currentUserBinding: $browseBinding.currentUser)
-            Divider().background(SeeleColors.surfaceSecondary)
             contentArea
         }
         .background(SeeleColors.background)
+        .focusedSceneValue(\.tabCommands, browseTabCommands)
+    }
+
+    private var browseTabCommands: TabCommands? {
+        guard !browseState.browses.isEmpty else { return nil }
+        let state = browseState
+        return TabCommands(
+            selectNext: {
+                state.selectBrowse(at: TabCycler.wrappedNext(state.selectedBrowseIndex, count: state.browses.count))
+            },
+            selectPrevious: {
+                state.selectBrowse(at: TabCycler.wrappedPrevious(state.selectedBrowseIndex, count: state.browses.count))
+            },
+            closeCurrent: {
+                state.closeBrowse(at: state.selectedBrowseIndex)
+            }
+        )
     }
 
     // MARK: - Tab Bar
 
     private var browseTabBar: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: SeeleSpacing.xxs) {
-                ForEach(Array(browseState.browses.enumerated()), id: \.element.id) { index, browse in
-                    BrowseTabButton(
-                        browse: browse,
-                        isSelected: index == browseState.selectedBrowseIndex,
-                        onSelect: {
-                            browseState.selectBrowse(at: index)
-                        },
-                        onClose: {
-                            browseState.closeBrowse(at: index)
-                        }
-                    )
+        ScrollViewReader { proxy in
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: SeeleSpacing.xxs) {
+                    ForEach(Array(browseState.browses.enumerated()), id: \.element.id) { index, browse in
+                        BrowseTabButton(
+                            browse: browse,
+                            isSelected: index == browseState.selectedBrowseIndex,
+                            showsFocusRing: isTabStripFocused,
+                            onSelect: {
+                                browseState.selectBrowse(at: index)
+                            },
+                            onClose: {
+                                browseState.closeBrowse(at: index)
+                            }
+                        )
+                        .id(browse.id)
+                    }
+                }
+                .padding(.horizontal, SeeleSpacing.md)
+                .padding(.vertical, SeeleSpacing.sm)
+            }
+            .background(SeeleColors.surface.opacity(0.3))
+            .focusable()
+            .focused($isTabStripFocused)
+            .focusEffectDisabled()
+            .onMoveCommand { direction in
+                switch direction {
+                case .left: browseState.selectBrowse(at: browseState.selectedBrowseIndex - 1)
+                case .right: browseState.selectBrowse(at: browseState.selectedBrowseIndex + 1)
+                default: break
                 }
             }
-            .padding(.horizontal, SeeleSpacing.md)
-            .padding(.vertical, SeeleSpacing.sm)
+            .onChange(of: browseState.selectedBrowseIndex) { _, index in
+                guard browseState.browses.indices.contains(index) else { return }
+                withAnimation(.easeInOut(duration: 0.15)) {
+                    proxy.scrollTo(browseState.browses[index].id)
+                }
+            }
         }
-        .background(SeeleColors.surface.opacity(0.3))
     }
 
     private func browseBarView(currentUserBinding: Binding<String>) -> some View {
-        HStack(spacing: SeeleSpacing.md) {
-            HStack(spacing: SeeleSpacing.sm) {
-                Image(systemName: "person")
-                    .foregroundStyle(SeeleColors.textTertiary)
-
-                TextField("Enter username to browse...", text: currentUserBinding)
-                    .textFieldStyle(.plain)
-                    .font(SeeleTypography.body)
-                    .foregroundStyle(SeeleColors.textPrimary)
-                    .onSubmit {
-                        if browseState.canBrowse {
-                            browseUser()
-                        }
+        StandardActionBar {
+            StandardSearchField(
+                text: currentUserBinding,
+                placeholder: "Enter username to browse...",
+                icon: "person",
+                clearLabel: "Clear username",
+                onSubmit: {
+                    if browseState.canBrowse {
+                        browseUser()
                     }
+                },
+                onClear: { browseState.clear() }
+            )
 
-                if !browseState.currentUser.isEmpty {
-                    Button {
-                        browseState.clear()
-                    } label: {
-                        Image(systemName: "xmark.circle.fill")
-                            .foregroundStyle(SeeleColors.textTertiary)
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("Clear username")
-                }
-            }
-            .padding(SeeleSpacing.md)
-            .background(SeeleColors.surface)
-            .clipShape(RoundedRectangle(cornerRadius: SeeleSpacing.radiusMD, style: .continuous))
-
-            Button {
+            PrimaryButton("Browse", fullWidth: false) {
                 browseUser()
-            } label: {
-                Text("Browse")
-                    .font(SeeleTypography.headline)
-                    .foregroundStyle(SeeleColors.textOnAccent)
-                    .padding(.horizontal, SeeleSpacing.lg)
-                    .padding(.vertical, SeeleSpacing.md)
-                    .background(browseState.canBrowse ? SeeleColors.accent : SeeleColors.textTertiary)
-                    .clipShape(RoundedRectangle(cornerRadius: SeeleSpacing.radiusMD, style: .continuous))
             }
-            .buttonStyle(.plain)
             .disabled(!browseState.canBrowse)
         }
-        .padding(SeeleSpacing.lg)
-        .background(SeeleColors.surface.opacity(0.5))
     }
 
     @ViewBuilder
@@ -152,10 +165,9 @@ struct BrowseView: View {
                     .padding(.horizontal)
             }
 
-            SecondaryButton("Try Again", icon: "arrow.clockwise") {
+            SecondaryButton("Try Again", icon: "arrow.clockwise", fullWidth: false) {
                 browseState.retryCurrentBrowse()
             }
-            .frame(width: 150)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
@@ -174,28 +186,19 @@ struct BrowseView: View {
                 .font(SeeleTypography.subheadline)
                 .foregroundStyle(SeeleColors.textTertiary)
 
-            SecondaryButton("Refresh", icon: "arrow.clockwise") {
+            SecondaryButton("Refresh", icon: "arrow.clockwise", fullWidth: false) {
                 browseState.refreshCurrentBrowse()
             }
-            .frame(width: 150)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
     private var emptyStateView: some View {
-        VStack(spacing: SeeleSpacing.lg) {
-            Image(systemName: "folder.badge.person.crop")
-                .font(.system(size: SeeleSpacing.iconSizeHero, weight: .light))
-                .foregroundStyle(SeeleColors.textTertiary)
-
-            Text("Browse User Files")
-                .font(SeeleTypography.title2)
-                .foregroundStyle(SeeleColors.textSecondary)
-
-            Text("Enter a username above to see their shared files")
-                .font(SeeleTypography.subheadline)
-                .foregroundStyle(SeeleColors.textTertiary)
-
+        StandardEmptyState(
+            icon: "folder.badge.person.crop",
+            title: "Browse User Files",
+            subtitle: "Enter a username above to see their shared files"
+        ) {
             if !browseState.browseHistory.isEmpty {
                 VStack(alignment: .leading, spacing: SeeleSpacing.sm) {
                     Text("Recent")
@@ -216,14 +219,16 @@ struct BrowseView: View {
                                 Spacer()
                             }
                             .padding(.vertical, SeeleSpacing.xs)
+                            .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
                     }
                 }
-                .padding(.horizontal, SeeleSpacing.xxl)
+                // Match the subtitle's column so the rows read as part of
+                // the centered block, not a full-width list.
+                .frame(maxWidth: 300, alignment: .leading)
             }
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
     @State private var showVisualizations = true

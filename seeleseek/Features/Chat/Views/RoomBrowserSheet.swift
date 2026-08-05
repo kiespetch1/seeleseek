@@ -34,6 +34,7 @@ struct RoomBrowserSheet: View {
                         .foregroundStyle(SeeleColors.textSecondary)
                 }
                 .buttonStyle(.plain)
+                .keyboardShortcut(.cancelAction)
                 .accessibilityLabel("Close")
             }
             .padding(SeeleSpacing.lg)
@@ -81,13 +82,7 @@ struct RoomBrowserSheet: View {
                     Button("Retry") {
                         chatState.requestRoomList()
                     }
-                    .font(SeeleTypography.caption)
-                    .foregroundStyle(SeeleColors.textOnAccent)
-                    .padding(.horizontal, SeeleSpacing.md)
-                    .padding(.vertical, SeeleSpacing.sm)
-                    .background(SeeleColors.accent)
-                    .clipShape(RoundedRectangle(cornerRadius: SeeleSpacing.radiusMD, style: .continuous))
-                    .buttonStyle(.plain)
+                    .buttonStyle(.seelePrimary(.small))
                 }
                 .padding(SeeleSpacing.lg)
                 Spacer()
@@ -124,31 +119,8 @@ struct RoomBrowserSheet: View {
     // MARK: - Tab Bar
 
     private var tabBar: some View {
-        HStack(spacing: SeeleSpacing.sm) {
-            ForEach(RoomListTab.allCases, id: \.self) { tab in
-                Button {
-                    chatState.roomListTab = tab
-                } label: {
-                    Text(tab.rawValue)
-                        .font(SeeleTypography.caption)
-                        .foregroundStyle(
-                            chatState.roomListTab == tab ? SeeleColors.accent : SeeleColors.textSecondary
-                        )
-                        .padding(.horizontal, SeeleSpacing.md)
-                        .padding(.vertical, SeeleSpacing.xs)
-                        .background(
-                            chatState.roomListTab == tab ?
-                            SeeleColors.accent.opacity(SeeleColors.alphaLight) : .clear
-                        )
-                        .clipShape(RoundedRectangle(cornerRadius: SeeleSpacing.radiusSM, style: .continuous))
-                }
-                .buttonStyle(.plain)
-                .accessibilityAddTraits(chatState.roomListTab == tab ? [.isSelected] : [])
-            }
-            Spacer()
-        }
-        .padding(.horizontal, SeeleSpacing.lg)
-        .padding(.vertical, SeeleSpacing.sm)
+        StandardTabBar(selection: $chatState.roomListTab, showsBackground: false)
+            .padding(.horizontal, SeeleSpacing.xs)
     }
 
     // MARK: - Create Room
@@ -172,13 +144,7 @@ struct RoomBrowserSheet: View {
                         isPresented = false
                     }
                 }
-                .font(SeeleTypography.caption)
-                .foregroundStyle(SeeleColors.textOnAccent)
-                .padding(.horizontal, SeeleSpacing.md)
-                .padding(.vertical, SeeleSpacing.sm)
-                .background(SeeleColors.accent)
-                .clipShape(RoundedRectangle(cornerRadius: SeeleSpacing.radiusMD, style: .continuous))
-                .buttonStyle(.plain)
+                .buttonStyle(.seelePrimary(.small))
             }
 
             HStack {

@@ -32,7 +32,7 @@ struct ConnectionStatusView: View {
 
                 HStack {
                     Label("Username", systemImage: "person.fill")
-                        .seeleSecondary()
+                        .seeleSubheadline()
                     Spacer()
                     Text(username)
                         .seeleBody()
@@ -81,7 +81,7 @@ struct ConnectionStatusView: View {
             if let ip = appState.connection.serverIP {
                 HStack {
                     Label("Server IP", systemImage: "server.rack")
-                        .seeleSecondary()
+                        .seeleSubheadline()
                     Spacer()
                     Text(ip)
                         .seeleMono()
@@ -91,7 +91,7 @@ struct ConnectionStatusView: View {
 
             HStack {
                 Label("Server", systemImage: "globe")
-                    .seeleSecondary()
+                    .seeleSubheadline()
                 Spacer()
                 Text("server.slsknet.org:2242")
                     .seeleMono()
@@ -113,7 +113,7 @@ struct ConnectionStatusView: View {
 
     private var actionsCard: some View {
         VStack(spacing: SeeleSpacing.md) {
-            SecondaryButton("Disconnect", icon: "xmark.circle") {
+            SecondaryButton("Disconnect", icon: "xmark.circle", role: .destructive) {
                 disconnect()
             }
         }
@@ -123,34 +123,6 @@ struct ConnectionStatusView: View {
     private func disconnect() {
         appState.networkClient.disconnect()
         appState.connection.setDisconnected()
-    }
-}
-
-// MARK: - Compact Connection Status (for toolbar/header)
-
-struct CompactConnectionStatus: View {
-    @Environment(\.appState) private var appState
-
-    var body: some View {
-        HStack(spacing: SeeleSpacing.sm) {
-            ConnectionBadge(status: appState.connection.connectionStatus, showLabel: false)
-
-            if let username = appState.connection.username {
-                Text(username)
-                    .font(SeeleTypography.subheadline)
-                    .foregroundStyle(SeeleColors.textSecondary)
-            }
-        }
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(accessibilityLabel)
-    }
-
-    private var accessibilityLabel: String {
-        var label = "Connection status: \(appState.connection.connectionStatus.label)"
-        if let username = appState.connection.username {
-            label += " as \(username)"
-        }
-        return label
     }
 }
 

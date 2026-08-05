@@ -3,10 +3,12 @@ import SeeleseekCore
 
 struct SearchView: View {
     @Environment(\.appState) private var appState
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var showHistory = false
     @State private var highlightedIndex: Int? = nil
     @State private var hoveredIndex: Int? = nil
     @FocusState private var isSearchFocused: Bool
+    @FocusState private var isTabStripFocused: Bool
 
     /// What the dropdown row should render as highlighted. Hover wins only when
     /// the mouse is actually over a row; otherwise keyboard-driven highlight.
@@ -34,33 +36,63 @@ struct SearchView: View {
             searchBar(binding: $state.searchState.searchQuery)
                 .zIndex(10)
 
+            Divider().background(SeeleColors.surfaceSecondary)
+
             if !searchState.searches.isEmpty {
                 searchTabs
             }
 
             SearchFilterBar(searchState: searchState)
 
-            Divider().background(SeeleColors.surfaceSecondary)
-
-            // ZStack so filter panel overlays results instead of pushing layout
-            ZStack(alignment: .top) {
-                resultsArea
-
-                if searchState.showFilters {
-                    SearchFilterPanel(searchState: searchState)
-                        .transition(.move(edge: .top).combined(with: .opacity))
-                        .zIndex(1)
+            resultsArea
+                .overlay(alignment: .top) {
+                    if searchState.showFilters {
+                        SearchFilterPanel(searchState: searchState)
+                            .transition(reduceMotion ? .opacity : .move(edge: .top))
+                    }
                 }
-            }
+                .clipped()
         }
         .onTapGesture {
             isSearchFocused = false
         }
         .background(SeeleColors.background)
+        .focusedSceneValue(\.tabCommands, searchTabCommands)
+        .onAppear {
+            consumePendingSearchFocus()
+        }
+        .onChange(of: appState.searchFieldFocusPending) { _, pending in
+            if pending { consumePendingSearchFocus() }
+        }
+    }
+
+    private var searchTabCommands: TabCommands? {
+        guard !searchState.searches.isEmpty else { return nil }
+        let state = searchState
+        return TabCommands(
+            selectNext: {
+                state.selectSearch(at: TabCycler.wrappedNext(state.selectedSearchIndex, count: state.searches.count))
+            },
+            selectPrevious: {
+                state.selectSearch(at: TabCycler.wrappedPrevious(state.selectedSearchIndex, count: state.searches.count))
+            },
+            closeCurrent: {
+                state.closeSearch(at: state.selectedSearchIndex)
+            }
+        )
+    }
+
+    private func consumePendingSearchFocus() {
+        guard appState.searchFieldFocusPending else { return }
+        appState.searchFieldFocusPending = false
+        // A view appearing in this same update cannot take focus until the next runloop.
+        DispatchQueue.main.async {
+            isSearchFocused = true
+        }
     }
 
     private func searchBar(binding: Binding<String>) -> some View {
-        HStack(spacing: SeeleSpacing.md) {
+        StandardActionBar {
             ZStack(alignment: .top) {
                 StandardSearchField(
                     text: binding,
@@ -113,23 +145,12 @@ struct SearchView: View {
                 }
             }
 
-            Button {
+            PrimaryButton("Search", fullWidth: false) {
                 showHistory = false
                 performSearch()
-            } label: {
-                Text("Search")
-                    .font(SeeleTypography.headline)
-                    .foregroundStyle(SeeleColors.textOnAccent)
-                    .padding(.horizontal, SeeleSpacing.lg)
-                    .padding(.vertical, SeeleSpacing.md)
-                    .background(searchState.canSearch ? SeeleColors.accent : SeeleColors.textTertiary)
-                    .clipShape(RoundedRectangle(cornerRadius: SeeleSpacing.radiusMD, style: .continuous))
             }
-            .buttonStyle(.plain)
             .disabled(!searchState.canSearch)
         }
-        .padding(SeeleSpacing.lg)
-        .background(SeeleColors.surface.opacity(0.5))
     }
 
     private func searchHistoryDropdown(binding: Binding<String>) -> some View {
@@ -181,38 +202,63 @@ struct SearchView: View {
     }
 
     private var searchTabs: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: SeeleSpacing.xs) {
-                ForEach(Array(searchState.searches.enumerated()), id: \.element.id) { index, search in
-                    searchTab(search: search, index: index)
+        ScrollViewReader { proxy in
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: SeeleSpacing.xs) {
+                    ForEach(Array(searchState.searches.enumerated()), id: \.element.id) { index, search in
+                        searchTab(search: search, index: index)
+                            .id(search.id)
+                    }
+                }
+                .padding(.horizontal, SeeleSpacing.lg)
+                .padding(.vertical, SeeleSpacing.sm)
+            }
+            .background(SeeleColors.surface.opacity(0.3))
+            .focusable()
+            .focused($isTabStripFocused)
+            .focusEffectDisabled()
+            .onMoveCommand { direction in
+                switch direction {
+                case .left: searchState.selectSearch(at: searchState.selectedSearchIndex - 1)
+                case .right: searchState.selectSearch(at: searchState.selectedSearchIndex + 1)
+                default: break
                 }
             }
-            .padding(.horizontal, SeeleSpacing.lg)
-            .padding(.vertical, SeeleSpacing.sm)
+            .onChange(of: searchState.selectedSearchIndex) { _, index in
+                guard searchState.searches.indices.contains(index) else { return }
+                withAnimation(.easeInOut(duration: 0.15)) {
+                    proxy.scrollTo(searchState.searches[index].id)
+                }
+            }
         }
-        .background(SeeleColors.surface.opacity(0.3))
     }
 
     private func searchTab(search: SearchQuery, index: Int) -> some View {
         let isSelected = index == searchState.selectedSearchIndex
 
         return HStack(spacing: SeeleSpacing.xs) {
-            // Activity indicator if still searching
-            if search.isSearching {
-                ProgressView()
-                    .scaleEffect(0.5)
-                    .frame(width: SeeleSpacing.iconSizeSmall, height: SeeleSpacing.iconSizeSmall)
+            Button {
+                searchState.selectSearch(at: index)
+            } label: {
+                HStack(spacing: SeeleSpacing.xs) {
+                    if search.isSearching {
+                        ProgressView()
+                            .scaleEffect(0.5)
+                            .frame(width: SeeleSpacing.iconSizeSmall, height: SeeleSpacing.iconSizeSmall)
+                    }
+
+                    Text(search.query)
+                        .font(SeeleTypography.caption)
+                        .lineLimit(1)
+
+                    Text("(\(search.results.count))")
+                        .font(SeeleTypography.caption)
+                        .foregroundStyle(SeeleColors.textTertiary)
+                }
+                .contentShape(Rectangle())
             }
+            .buttonStyle(.plain)
 
-            Text(search.query)
-                .font(SeeleTypography.caption)
-                .lineLimit(1)
-
-            Text("(\(search.results.count))")
-                .font(SeeleTypography.caption)
-                .foregroundStyle(SeeleColors.textTertiary)
-
-            // Close button
             Button {
                 searchState.closeSearch(at: index)
             } label: {
@@ -222,7 +268,7 @@ struct SearchView: View {
             }
             .buttonStyle(.plain)
             // VoiceOver closes the search through the rotor action on
-            // the combined tab element.
+            // the combined tab element; keyboard users close with ⌘W.
             .accessibilityHidden(true)
         }
         .padding(.horizontal, SeeleSpacing.md)
@@ -234,14 +280,12 @@ struct SearchView: View {
             RoundedRectangle(cornerRadius: SeeleSpacing.radiusMD / 2)
                 .stroke(isSelected ? SeeleColors.accent : Color.clear, lineWidth: 1)
         )
-        .onTapGesture {
-            searchState.selectSearch(at: index)
-        }
+        .seeleTabFocusRing(isSelected && isTabStripFocused, cornerRadius: SeeleSpacing.radiusMD / 2)
         .accessibilityElement(children: .combine)
         .accessibilityLabel(searchTabAccessibilityLabel(for: search))
         .accessibilityTab(isSelected: isSelected)
-        // The tap gesture does not become an AXPress action on the
-        // combined element. Supply the default action explicitly.
+        // Combining children strips the inner buttons' AXPress action.
+        // Supply the default action explicitly.
         .accessibilityAction {
             searchState.selectSearch(at: index)
         }
@@ -294,18 +338,10 @@ struct SearchView: View {
                 .foregroundStyle(SeeleColors.textSecondary)
                 .multilineTextAlignment(.center)
 
-            Button {
+            Button("Retry") {
                 retryCurrentSearch()
-            } label: {
-                Text("Retry")
-                    .font(SeeleTypography.headline)
-                    .foregroundStyle(SeeleColors.textOnAccent)
-                    .padding(.horizontal, SeeleSpacing.lg)
-                    .padding(.vertical, SeeleSpacing.sm)
-                    .background(SeeleColors.accent)
-                    .clipShape(RoundedRectangle(cornerRadius: SeeleSpacing.radiusMD, style: .continuous))
             }
-            .buttonStyle(.plain)
+            .buttonStyle(.seelePrimary)
         }
         .padding(SeeleSpacing.xl)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -399,6 +435,8 @@ struct SearchView: View {
                                 }
                                 .foregroundStyle(SeeleColors.textSecondary)
                             }
+                            .buttonStyle(.plain)
+                            .menuIndicator(.hidden)
 
                             if search.isSearching {
                                 ProgressView()
@@ -464,18 +502,10 @@ struct SearchView: View {
                 .font(SeeleTypography.caption)
                 .foregroundStyle(SeeleColors.textTertiary)
 
-            Button {
+            Button("Download Selected (\(searchState.selectedResults.count))") {
                 downloadSelected()
-            } label: {
-                Text("Download Selected (\(searchState.selectedResults.count))")
-                    .font(SeeleTypography.headline)
-                    .foregroundStyle(SeeleColors.textOnAccent)
-                    .padding(.horizontal, SeeleSpacing.lg)
-                    .padding(.vertical, SeeleSpacing.sm)
-                    .background(searchState.selectedResults.isEmpty ? SeeleColors.textTertiary : SeeleColors.accent)
-                    .clipShape(RoundedRectangle(cornerRadius: SeeleSpacing.radiusMD, style: .continuous))
             }
-            .buttonStyle(.plain)
+            .buttonStyle(.seelePrimary)
             .disabled(searchState.selectedResults.isEmpty)
         }
         .padding(.horizontal, SeeleSpacing.lg)
